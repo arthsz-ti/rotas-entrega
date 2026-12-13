@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rotas de entrega</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root { --texto: #17202a; --suave: #5d6b7a; --borda: #e2e7ed; --fundo: #f5f7fa; --azul: #2457c5; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { display: grid; grid-template-columns: 380px 1fr; color: var(--texto);
+         font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  aside { background: #fff; border-right: 1px solid var(--borda); overflow-y: auto; padding: 18px; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: -.3px; }
+  h1 span { color: var(--azul); }
+  .sub { color: var(--suave); margin: 2px 0 14px; }
+  #mapa { height: 100%; background: #e9eef3; }
+  .controles { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+  label { font-size: 12px; color: var(--suave); display: block; }
+  input { width: 100%; border: 1px solid #cfd7e0; border-radius: 7px; padding: 6px 8px; font: inherit; }
+  .botoes { display: flex; gap: 8px; margin-bottom: 14px; }
+  button { flex: 1; border: 0; border-radius: 8px; padding: 9px; font: inherit; font-weight: 600;
+           cursor: pointer; background: var(--azul); color: #fff; }
+  button.sec { background: #fff; color: var(--azul); border: 1px solid var(--azul); }
+  .resumo { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }
+  .resumo div { background: var(--fundo); border-radius: 9px; padding: 8px 10px; }
+  .resumo b { display: block; font-size: 18px; }
+  .resumo span { color: var(--suave); font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
+  td, th { padding: 5px 4px; border-bottom: 1px solid var(--borda); text-align: left; }
+  th { font-size: 11px; color: var(--suave); text-transform: uppercase; letter-spacing: .4px; }
+  td.n { text-align: right; font-variant-numeric: tabular-nums; }
+  tr.melhor td { font-weight: 700; }
+  .rota { border-left: 4px solid; padding: 4px 0 4px 10px; margin-bottom: 10px; }
+  .rota b { display: block; }
+  .rota small { color: var(--suave); }
+  .rota ol { margin: 4px 0 0; padding-left: 20px; color: #2f3d4c; }
+  .aviso { background: #fff6e5; border: 1px solid #f3d7a1; border-radius: 8px; padding: 8px 10px;
+           margin-bottom: 10px; color: #7a4b00; }
+  .erro { background: #fdecea; border-color: #f5b7b1; color: #9b1c12; }
+  .numero { background: #fff; border: 2px solid; border-radius: 50%; width: 22px; height: 22px;
+            display: grid; place-items: center; font: 700 11px system-ui; }
+  .deposito { background: #17202a; color: #fff; border-radius: 6px; padding: 2px 6px;
+              font: 700 11px system-ui; white-space: nowrap; }
+  @media (max-width: 800px) { body { grid-template-columns: 1fr; grid-template-rows: auto 60vh; } }
+</style>
+</head>
+<body>
+<aside>
+  <h1>🚚 Rotas <span>de entrega</span></h1>
+  <p class="sub">Calcula a ordem de entrega de cada veículo e compara quatro heurísticas.</p>
+
+  <div class="controles">
+    <div><label>Entregas</label><input id="paradas" type="number" value="25" min="1" max="300"></div>
+    <div><label>Veículos</label><input id="veiculos" type="number" value="3" min="1" max="50"></div>
+    <div><label>Capacidade (kg)</label><input id="capacidade" type="number" value="120" min="1"></div>
+  </div>
+  <div class="botoes">
+    <button id="exemplo">Gerar exemplo</button>
+    <button id="repoe" class="sec" title="Busca as entregas pendentes de hoje no Repõe">Entregas do Repõe</button>
+  </div>
+
+  <div id="saida"></div>
+</aside>
+<div id="mapa"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+  const CORES = ["#2457c5", "#d9480f", "#2b8a3e", "#ae3ec9", "#e8590c", "#0b7285", "#c2255c", "#5f3dc4"];
+  const mapa = L.map("mapa", { zoomControl: true }).setView([-23.1857, -46.8978], 13);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19, attribution: "&copy; OpenStreetMap"
+  }).addTo(mapa);
+  const camada = L.layerGroup().addTo(mapa);
+  const $ = (id) => document.getElementById(id);
+  const km = (v) => v.toLocaleString("pt-BR", { maximumFractionDigits: 1 }) + " km";
+
+  async function chamar(url, opcoes) {
+    const r = await fetch(url, opcoes);
+    const corpo = await r.json();
+    if (!r.ok) throw new Error(corpo.detail || corpo.title || r.statusText);
+    return corpo;
+  }
+
+  async function exemplo() {
+    const q = new URLSearchParams({ paradas: $("paradas").value, veiculos: $("veiculos").value,
+                                    capacidadeKg: $("capacidade").value });
+    try {
+      const req = await chamar("/api/rotas/exemplo?" + q);
+      const res = await chamar("/api/rotas/otimizar", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req) });
+      desenhar(res);
+    } catch (e) { erro(e); }
+  }
+
+  async function doRepoe() {
+    const q = new URLSearchParams({ veiculos: $("veiculos").value, capacidadeKg: $("capacidade").value });
+    try { desenhar(await chamar("/api/rotas/repoe?" + q)); } catch (e) { erro(e); }
+  }
+
+  function erro(e) {
+    $("saida").innerHTML = `<div class="aviso erro">${e.message}</div>`;
+  }
+
+  function desenhar(res) {
+    camada.clearLayers();
+    const dep = [res.deposito.lat, res.deposito.lng];
+    L.marker(dep, { icon: L.divIcon({ className: "", html: '<div class="deposito">Depósito</div>',
+                                       iconSize: [64, 18], iconAnchor: [32, 9] }) }).addTo(camada);
+    const limites = [dep];
+    res.rotas.forEach((rota, i) => {
+      const cor = CORES[i % CORES.length];
+      const pontos = [dep, ...rota.paradas.map((p) => [p.lat, p.lng]), dep];
+      L.polyline(pontos, { color: cor, weight: 4, opacity: .85 }).addTo(camada);
+      rota.paradas.forEach((p) => {
+        limites.push([p.lat, p.lng]);
+        L.marker([p.lat, p.lng], { icon: L.divIcon({ className: "",
+          html: `<div class="numero" style="border-color:${cor};color:${cor}">${p.ordem}</div>`,
+          iconSize: [22, 22], iconAnchor: [11, 11] }) })
+          .bindTooltip(`${p.nome}<br>${p.pesoKg} kg`).addTo(camada);
+      });
+    });
+    if (limites.length > 1) mapa.fitBounds(limites, { padding: [30, 30] });
+
+    const melhor = res.comparacao[0];
+    const pior = res.comparacao[res.comparacao.length - 1];
+    const economia = pior.distanciaKm ? (1 - melhor.distanciaKm / pior.distanciaKm) * 100 : 0;
+    $("saida").innerHTML = `
+      ${res.avisos.map((a) => `<div class="aviso">${a}</div>`).join("")}
+      <div class="resumo">
+        <div><b>${km(res.distanciaKm)}</b><span>distância total estimada</span></div>
+        <div><b>${economia.toFixed(0)}%</b><span>mais curta que a pior heurística</span></div>
+      </div>
+      <table>
+        <thead><tr><th>Método</th><th class="n">Distância</th><th class="n">Rotas</th><th class="n">ms</th></tr></thead>
+        <tbody>${res.comparacao.map((c, i) => `
+          <tr class="${i === 0 ? "melhor" : ""}"><td>${c.metodo}</td><td class="n">${km(c.distanciaKm)}</td>
+          <td class="n">${c.rotas}</td><td class="n">${c.tempoMs.toFixed(1)}</td></tr>`).join("")}
+        </tbody>
+      </table>
+      ${res.rotas.map((r, i) => `
+        <div class="rota" style="border-color:${CORES[i % CORES.length]}">
+          <b>Veículo ${r.veiculo}</b>
+          <small>${r.paradas.length} entregas · ${km(r.distanciaKm)} · ${r.cargaKg.toLocaleString("pt-BR")} kg (${Math.round(r.ocupacao * 100)}%)</small>
+          <ol>${r.paradas.map((p) => `<li>${p.nome}</li>`).join("")}</ol>
+        </div>`).join("")}`;
+  }
+
+  $("exemplo").addEventListener("click", exemplo);
+  $("repoe").addEventListener("click", doRepoe);
+  exemplo();
+</script>
+</body>
+</html>
