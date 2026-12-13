@@ -1,0 +1,27 @@
+spring:
+  application:
+    name: rotas-entrega
+  jackson:
+    default-property-inclusion: non_null
+
+server:
+  port: ${PORT:8080}
+  error:
+    include-message: always
+
+rotas:
+  repoe:
+    url: ${REPOE_URL:http://localhost:8000}
+    token: ${REPOE_TOKEN:}
+    deposito-lat: ${DEPOSITO_LAT:-23.1857}
+    deposito-lng: ${DEPOSITO_LNG:-46.8978}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
